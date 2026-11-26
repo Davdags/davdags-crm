@@ -311,3 +311,41 @@ tr.inactive td { opacity: .6; }
   th, td { padding: 8px 6px; }
   .frow { grid-template-columns: 120px 1fr 64px; font-size: 13px; }
 }
+
+/* ---------- Black Friday tab + payment bar (26 Nov) ---------- */
+.bf-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 10px; box-shadow: var(--shadow); }
+.bf-card.paid { border-color: var(--ok); }
+.bf-card.ended { opacity: .85; }
+.bf-top { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.bf-price { margin-left: auto; font-weight: 800; font-size: 17px; }
+.bf-mid, .bf-steps { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.bf-chip { font-size: 12.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: var(--panel-2); color: var(--muted); }
+.bf-chip.held { background: var(--warn-soft); color: var(--warn); }
+.bf-chip.held.urgent { background: var(--danger-soft); color: var(--danger); }
+.bf-chip.paid { background: var(--ok-soft); color: var(--ok); }
+.bf-chip.ended { background: var(--panel-2); color: var(--muted); }
+.bf-step { font-size: 12.5px; padding: 2px 8px; border-radius: 6px; background: var(--info-soft); color: var(--info); font-weight: 600; }
+.bf-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.btn.pay { background: #16a34a; color: #fff; border-color: transparent; }
+.paybar { background: var(--ok-soft); border-bottom-color: var(--ok); font-weight: 600; }
+.paybar-act { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+.paybar-act .field { width: 130px; min-height: 38px; padding: 7px 10px; background: var(--panel); }
+.chips.wrap { flex-wrap: wrap; overflow: visible; }
+table.byad { width: 100%; font-size: 13.5px; }
+table.byad th.n, table.byad td.n { text-align: right; white-space: nowrap; }
+table.byad td:first-child { word-break: break-word; }
+@media (max-width: 820px) {
+  .chips { flex-wrap: wrap; overflow: visible; }
+  nav.bottom button { padding: 11px 2px 10px; min-height: 60px; font-size: 12.5px; }
+  .btn.small { min-height: 42px; }
+  .paybar { font-size: 13px; }
+  .paybar-act { margin-left: 0; width: 100%; }
+  .paybar-act .field { flex: 1; width: auto; min-height: 44px; }
+  .paybar-act .btn { min-height: 44px; }
+  .bf-actions .btn { flex: 1; }
+  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .card { padding: 11px 12px; }
+  .card .num { font-size: 20px; overflow-wrap: anywhere; }
+  table.byad { font-size: 12.5px; }
+  table.byad th { font-size: 11px; }
+}

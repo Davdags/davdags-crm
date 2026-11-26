@@ -43,6 +43,7 @@ const QUICK_REPLIES = [
 const VIEWS = [
   { key: "inbox", label: "Inbox", icon: "💬" },
   { key: "calls", label: "Calls", icon: "📞" },
+  { key: "bf", label: "Black Friday", short: "BF", icon: "🖤" },
   { key: "quality", label: "Quality", icon: "⭐" },
   { key: "clients", label: "Clients", icon: "💼" },
   { key: "pipeline", label: "Pipeline", icon: "📋" },
@@ -96,6 +97,10 @@ const S = {
   closed: [],
   earned: 0,
   owed: 0,
+  bfOrders: [], // Black Friday orders (owner)
+  bfState: null,
+  bfAt: 0,
+  bfFilter: "waiting",
 };
 
 // ---------- helpers ----------
@@ -270,6 +275,7 @@ function hydrate(d) {
   S.paymentDetails = d.paymentDetails || "";
   S.portfolio = d.portfolio || [];
   S.reminders = d.reminders || [];
+  if (d.bfOrders) { S.bfOrders = d.bfOrders; S.bfAt = Date.now(); }
   S.afterId = Math.max(S.afterId, d.maxId || 0);
   S.since = d.now || new Date().toISOString();
   S.loaded = true;
@@ -398,12 +404,13 @@ function renderNav() {
   $(".brand").lastChild.textContent = agent ? ` DavDags Calls · ${firstWord(S.me?.name)}` : " DavDags CRM";
   $("#tabs").innerHTML = views().map((v) =>
     `<button data-view="${v.key}" class="${S.view === v.key ? "on" : ""}">${v.label}<span class="count ${v.key === "quality" ? "good" : ""} hidden" data-count="${v.key}"></span></button>`).join("");
-  const main = agent ? views() : VIEWS.slice(0, 4);
+  // Phones: Inbox, Calls, Black Friday, Stats; the rest sit under More.
+  const main = agent ? views() : ["inbox", "calls", "bf", "stats"].map((k) => VIEWS.find((v) => v.key === k));
   const bottom = [...main, { key: "more", label: agent ? "Settings" : "More", icon: agent ? "⚙️" : "☰" }];
   const inMore = !agent && !main.some((v) => v.key === S.view);
   $("#bottom-nav").style.gridTemplateColumns = `repeat(${bottom.length}, 1fr)`;
   $("#bottom-nav").innerHTML = bottom.map((v) =>
-    `<button data-view="${v.key}" class="${S.view === v.key || (v.key === "more" && inMore) ? "on" : ""}"><b>${v.icon}</b>${v.label}<span class="count ${v.key === "quality" ? "good" : ""} hidden" data-count="${v.key}"></span></button>`).join("");
+    `<button data-view="${v.key}" class="${S.view === v.key || (v.key === "more" && inMore) ? "on" : ""}"><b>${v.icon}</b>${v.short || v.label}<span class="count ${v.key === "quality" ? "good" : ""} hidden" data-count="${v.key}"></span></button>`).join("");
   updateBadges();
 }
 
@@ -422,7 +429,7 @@ function render() {
   if (!S.loaded) { $("#main").innerHTML = skeleton(); return; }
   const pages = {
     inbox: renderInbox, calls: renderCalls, quality: renderQuality, pipeline: renderPipeline, clients: renderClients,
-    leads: renderLeads, team: renderTeam, stats: renderStats, mycalls: renderMyCalls, mydone: renderMyDone, earnings: renderEarnings,
+    leads: renderLeads, team: renderTeam, stats: renderStats, bf: renderBf, mycalls: renderMyCalls, mydone: renderMyDone, earnings: renderEarnings,
   };
   const ok = views().some((v) => v.key === S.view);
   (ok && pages[S.view] || pages[views()[0].key])();
@@ -638,6 +645,7 @@ function renderChatParts({ keepComposer }) {
     const leadOpen = banners.querySelector("details")?.open ?? false;
     const due = S.reminders.filter((r) => r.wa_id === c.wa_id && !r.done);
     banners.innerHTML = `
+      ${paymentBar(c)}
       ${c.isOwner ? "" : qualityLine(c)}
       ${moneySeeker(c) ? `<div class="banner danger"><span class="tag need">${BOT_FLAGS[l.lost_reason]}</span> ${l.lost_reason === "Not English" ? "Wrote in another language. The bot sent one fixed \"please write in English\" reply and stays quiet (no AI credit used) until they write in English." : l.lost_reason === "One-word replies" ? "Only answers \"ok\"/\"yes\". The bot asked them once to say what their business does and stays quiet (no AI credit used) until they write something real. No call is booked for them." : l.lost_reason === "Not serious" ? "Blacklisted: sent emojis or love/nonsense messages without saying anything about a business. The bot never replies to them (no AI credit used)." : "Asked for money. The bot sent one fixed \"we can't help with money\" reply and now ignores this chat, so no AI credit is used."} <button class="btn small" style="margin-left:auto" data-action="unmute">Let the bot reply again</button></div>` : ""}
       ${callBanner(c.wa_id)}
@@ -958,6 +966,8 @@ async function reminderDone(id) {
 function openMore() {
   sheet(`<h3>More</h3>
     <div style="display:grid;gap:8px">
+      <button class="btn" data-view="quality">⭐ Quality leads</button>
+      <button class="btn" data-view="clients">💼 Clients</button>
       <button class="btn" data-view="pipeline">📋 Pipeline</button>
       <button class="btn" data-view="leads">👥 Leads</button>
       <button class="btn" data-view="team">🧑‍💼 Team (call agents)</button>
@@ -1063,6 +1073,206 @@ function renderQuality() {
       <div class="qsection">Window closed (${closed.length})</div>
       ${closed.map(card).join("") || `<div class="empty" style="padding:16px">None.</div>`}
     </div></div>`;
+}
+
+// ---------- Black Friday (owner, 26 Nov) ----------
+// Orders come from the start.davdags.com/bf page. Recording the payment marks the order paid, moves the counter,
+// tells Meta (Purchase) and sends the buyer the "send your photos" message.
+let bfTimer = null;
+const bfLeft = (o) => new Date(o.hold_until).getTime() - Date.now();
+function bfChatted(o) {
+  const t = stat(o.wa_id).lastCustomerAt;
+  return S.contacts.has(o.wa_id) && !!t && t >= o.created_at;
+}
+function bfStatus(o) {
+  if (o.status === "paid") return { key: "paid", html: `<span class="bf-chip paid">✅ Paid</span>` };
+  if (o.status === "cancelled") return { key: "cancelled", html: `<span class="bf-chip off">Cancelled</span>` };
+  const left = bfLeft(o);
+  if (left > 0) {
+    const min = Math.max(1, Math.round(left / 60e3));
+    return { key: "held", html: `<span class="bf-chip held ${min <= 20 ? "urgent" : ""}">⏳ Held · ${min} min left</span>` };
+  }
+  return { key: "ended", html: `<span class="bf-chip ended">Hold ended · not paid</span>` };
+}
+// Latest Black Friday order for a chat that still needs paying.
+function bfOpenOrderFor(waId) {
+  return (S.bfOrders || []).find((o) => o.wa_id === waId && o.status === "held") || null;
+}
+async function loadBf() {
+  const d = await api("bf-orders");
+  S.bfOrders = d.orders || [];
+  S.bfState = d.state || null;
+  S.bfAt = Date.now();
+}
+function scheduleBf() {
+  clearTimeout(bfTimer);
+  if (S.view !== "bf") return;
+  bfTimer = setTimeout(async () => {
+    if (S.view !== "bf") return;
+    if (!document.hidden) await loadBf().catch(() => {});
+    const a = document.activeElement;
+    if (!(a && a.matches("input, textarea, select"))) renderBf(); else scheduleBf();
+  }, 20000);
+}
+function renderBf() {
+  if (S.view !== "bf") return;
+  if ((!S.bfState || Date.now() - (S.bfAt || 0) > 20000) && !S.bfLoading) {
+    S.bfLoading = true;
+    loadBf().then(() => { S.bfLoading = false; if (S.view === "bf") renderBf(); }).catch((e) => { S.bfLoading = false; if (e.message !== "unauthorized") toast(e.message); });
+  }
+  const all = S.bfOrders || [];
+  const st = S.bfState || {};
+  const paid = all.filter((o) => o.status === "paid");
+  const waiting = all.filter((o) => o.status === "held");
+  const heldNow = waiting.filter((o) => bfLeft(o) > 0);
+  const tierEnd = Math.floor((st.paid || paid.length) / 10) * 10 + 10;
+  const f = S.bfFilter || "waiting";
+  const rows = all.filter((o) => f === "all" || (f === "waiting" ? o.status === "held" : o.status === f))
+    .sort((a, b) => (bfLeft(a) > 0) === (bfLeft(b) > 0) ? new Date(b.created_at) - new Date(a.created_at) : bfLeft(a) > 0 ? -1 : 1);
+  const card = (o) => {
+    const s = bfStatus(o);
+    const chatted = bfChatted(o);
+    const steps = [
+      [chatted, "💬 Messaged us"],
+      [!!o.wa_details_at, "🏦 Got account details"],
+      [!!o.wa_reminded_at || !!o.email_reminded_at, `⏰ Reminded${o.email_reminded_at ? (o.email_reminder_ok ? " (email ✓)" : " (email ✗)") : ""}`],
+      [!!o.wa_followup_at, "↩ Follow-up sent"],
+    ].filter(([on]) => on).map(([, t]) => `<span class="bf-step">${t}</span>`).join("") || `<span class="chat-sub">Hasn't messaged on WhatsApp yet</span>`;
+    const canPay = o.status === "held";
+    return `<div class="bf-card ${s.key}">
+      <div class="bf-top">
+        <strong>${esc(o.name || "No name")}</strong>
+        <span class="chat-sub">${esc(o.code)} · ${esc(fmtPhone(o.wa_id))}</span>
+        <span class="bf-price">${naira(o.price)}</span>
+      </div>
+      <div class="bf-mid">${s.html}<span class="tag ad">${esc(o.ad)}</span><span class="chat-sub">${esc(when(o.created_at))}</span></div>
+      <div class="bf-steps">${steps}${o.status === "paid" ? `<span class="bf-step">${o.capi_status === "sent" ? "📣 Meta told ✓" : "📣 Meta not told"}</span>` : ""}</div>
+      <div class="bf-actions">
+        ${S.contacts.has(o.wa_id) ? `<button class="btn small" data-open="${esc(o.wa_id)}">💬 Chat</button>` : `<a class="btn small" href="https://wa.me/${esc(o.wa_id)}" target="_blank" rel="noopener">↗ WhatsApp</a>`}
+        ${canPay ? `<button class="btn small pay" data-bf-paid="${esc(o.code)}">💵 Mark ${naira(o.price)} paid</button>` : ""}
+      </div>
+    </div>`;
+  };
+  const chip = (k, label, n) => `<button class="chip ${f === k ? "on" : ""}" data-bf-filter="${k}">${label} ${n}</button>`;
+  $("#main").innerHTML = `
+    <div class="page"><div class="page-inner">
+      <div class="cards">
+        <div class="card"><div class="num">${st.paid ?? paid.length}</div><div class="lbl">Paid so far</div></div>
+        <div class="card"><div class="num">${naira(st.price)}</div><div class="lbl">Price now${st.price ? ` (${st.paid ?? paid.length} of ${tierEnd} sold)` : ""}</div></div>
+        <div class="card"><div class="num">${heldNow.length}</div><div class="lbl">Holds running now</div></div>
+        <div class="card"><div class="num">${naira(paid.reduce((t, o) => t + (o.price || 0), 0))}</div><div class="lbl">Black Friday money in</div></div>
+      </div>
+      <div class="page-tools">
+        <div class="chips wrap">${chip("waiting", "Waiting to pay", waiting.length)}${chip("paid", "✅ Paid", paid.length)}${chip("all", "All", all.length)}</div>
+        <span class="chat-sub" style="margin-left:auto">Ends 30 Nov. Check the transfer arrived in the bank before you tap Mark paid.</span>
+      </div>
+      ${rows.map(card).join("") || `<div class="empty">${f === "waiting" ? "Nobody waiting to pay right now." : "No orders here yet."}</div>`}
+    </div></div>`;
+  scheduleBf();
+}
+async function bfMarkPaid(code) {
+  const o = (S.bfOrders || []).find((x) => x.code === code);
+  if (!o) return;
+  if (S.contacts.has(o.wa_id)) return recordPayment(o.wa_id, o.price, o);
+  if (!confirm(`Mark ${o.code} (${o.name}) as paid ${naira(o.price)}?\n\nOnly do this after the money is in the bank. This moves the counter and tells Meta.`)) return;
+  try {
+    const res = await post("bf-paid", { code });
+    toast(res.already ? "Already paid" : `${code} marked paid ✓`);
+    await loadBf(); render();
+  } catch (e) { if (e.message !== "unauthorized") toast(e.message); }
+}
+
+// ---------- recording a payment (any client) ----------
+// Suggested amount: the Black Friday price, the balance, or a 50% deposit of the agreed price.
+function suggestedPayment(c) {
+  const l = c.lead || {};
+  const bf = bfOpenOrderFor(c.wa_id);
+  if (bf) return { amount: bf.price, bf };
+  const paid = l.amount_paid || 0;
+  if (l.agreed_price && paid < l.agreed_price) return { amount: paid > 0 ? l.agreed_price - paid : Math.round(l.agreed_price / 2), bf: null };
+  return { amount: null, bf: null };
+}
+function paymentBar(c) {
+  if (c.isOwner || blocked(c)) return "";
+  const l = c.lead || {};
+  const { amount, bf } = suggestedPayment(c);
+  const due = bf || l.status === "deposit" || (l.agreed_price && (l.amount_paid || 0) < l.agreed_price);
+  if (!due) return "";
+  const what = bf
+    ? `🖤 Black Friday ${esc(bf.code)} · ${bfStatus(bf).html}`
+    : `💵 ${l.amount_paid ? `Paid ${naira(l.amount_paid)} of ${naira(l.agreed_price)}` : l.agreed_price ? `Agreed ${naira(l.agreed_price)}` : "Deposit pending"}`;
+  return `<div class="banner paybar">
+    <span>${what}</span>
+    <span class="paybar-act">
+      <input class="field" id="pay-amount" inputmode="numeric" value="${amount ?? ""}" placeholder="Amount ₦" aria-label="Amount paid">
+      <button class="btn small pay" data-action="record-pay">Record payment</button>
+    </span>
+  </div>`;
+}
+async function recordPayment(waId, amount, bf) {
+  const c = contact(waId);
+  if (!c) return;
+  const l = c.lead || {};
+  amount = Math.round(Number(String(amount ?? "").replace(/[^\d]/g, "")) || 0);
+  if (!amount) return toast("Type the amount they paid");
+  const name = l.name || c.name || fmtPhone(waId);
+  const total = (l.amount_paid || 0) + amount;
+  const first = !(l.amount_paid > 0);
+  if (!confirm(`Record ${naira(amount)} paid by ${name}?\n\nOnly do this after the money is in the bank.${first ? "\nThey'll get the \"send your logo, photos and prices\" message." : ""}${bf ? "\nThis also marks Black Friday " + bf.code + " paid and tells Meta." : ""}`)) return;
+  const agreed = bf ? bf.price : l.agreed_price || null;
+  const ps = l.project_status;
+  const payload = {
+    wa_id: waId, amount_paid: total, status: "won",
+    ...(agreed ? { agreed_price: agreed } : {}),
+    project_status: ps && !["Deposit pending", "Cancelled"].includes(ps) ? ps : agreed && total >= agreed ? "In progress" : "Deposit paid",
+  };
+  try {
+    const res = await post("lead", payload);
+    S.leads.set(waId, { ...l, ...payload, wa_id: waId, updated_at: new Date().toISOString() });
+    toast("Payment recorded ✓ " + (res.sent || ""));
+    if (bf || (S.bfOrders || []).some((o) => o.wa_id === waId)) await loadBf().catch(() => {});
+    await poll().catch(() => {});
+    dirty(); refreshAfterChange();
+    if (S.view === "bf") renderBf();
+  } catch (e) { if (e.message !== "unauthorized") toast(e.message); }
+}
+
+// ---------- stats: Black Friday and per-ad numbers ----------
+function bfStatsHtml() {
+  const all = S.bfOrders || [];
+  if (!all.length) return "";
+  const paid = all.filter((o) => o.status === "paid");
+  const tile = (n, label) => `<div class="card"><div class="num">${n}</div><div class="lbl">${label}</div></div>`;
+  return `<div class="panel" style="margin-bottom:12px">
+    <h3>🖤 Black Friday <span class="chat-sub">(start.davdags.com/bf)</span></h3>
+    <div class="cards" style="margin-bottom:0">
+      ${tile(all.length, "Locked a price")}
+      ${tile(all.filter(bfChatted).length, "Messaged on WhatsApp")}
+      ${tile(all.filter((o) => o.wa_details_at).length, "Got account details")}
+      ${tile(paid.length, "Paid")}
+      ${tile(naira(paid.reduce((t, o) => t + (o.price || 0), 0)), "Black Friday money in")}
+    </div>
+  </div>`;
+}
+function byAdHtml() {
+  const table = (head, rows) => rows.length
+    ? `<table class="byad"><thead><tr>${head.map((h, i) => `<th${i ? ' class="n"' : ""}>${h}</th>`).join("")}</tr></thead>
+        <tbody>${rows.map((r) => `<tr>${r.map((v, i) => `<td${i ? ' class="n"' : ""}>${i ? v : esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table>`
+    : `<div class="chat-sub">Nothing yet.</div>`;
+  const group = (items, key) => items.reduce((m, x) => { const k = key(x); (m[k] ||= []).push(x); return m; }, {});
+  const bf = Object.entries(group(S.bfOrders || [], (o) => o.ad || "Direct")).map(([ad, os]) => {
+    const p = os.filter((o) => o.status === "paid");
+    return [ad, os.length, os.filter(bfChatted).length, p.length, naira(p.reduce((t, o) => t + o.price, 0)), p.length];
+  }).sort((a, b) => b[5] - a[5] || b[1] - a[1]).map((r) => r.slice(0, 5));
+  const chats = allContacts().filter((c) => !c.isOwner && source(c.lead) === "Ad");
+  const ads = Object.entries(group(chats, (c) => c.lead.ref.replace(/^AD\s*/i, "") || "Ad")).map(([ad, cs]) => {
+    const p = cs.filter((c) => (c.lead.amount_paid || 0) > 0);
+    return [ad, cs.length, cs.filter((c) => quality(c).is).length, p.length, naira(p.reduce((t, c) => t + (c.lead.amount_paid || 0), 0)), p.length];
+  }).sort((a, b) => b[5] - a[5] || b[1] - a[1]).map((r) => r.slice(0, 5));
+  return `<div class="panels" style="margin-bottom:12px">
+    ${(S.bfOrders || []).length ? `<div class="panel"><h3>Black Friday by ad</h3>${table(["Ad", "Locked", "Messaged", "Paid", "Money"], bf)}</div>` : ""}
+    <div class="panel"><h3>WhatsApp ad chats by ad</h3>${table(["Ad", "Chats", "⭐ Quality", "Paid", "Money"], ads)}</div>
+  </div>`;
 }
 
 // ---------- pipeline (board + reminders) ----------
@@ -1292,6 +1502,8 @@ function renderStats() {
   };
   $("#main").innerHTML = `
     <div class="page"><div class="page-inner">
+      ${bfStatsHtml()}
+      ${byAdHtml()}
       ${scorecardHtml()}
       <div class="qsection">All time</div>
       <div class="cards">
@@ -1324,7 +1536,7 @@ function renderStats() {
 
 // ---------- events ----------
 document.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-view],[data-filter],[data-open],[data-action],[data-quick],[data-quality],[data-lstatus],[data-save-client],[data-send-portfolio],[data-preset],[data-reminder-done],[data-zoom]");
+  const t = e.target.closest("[data-view],[data-filter],[data-open],[data-action],[data-quick],[data-quality],[data-lstatus],[data-save-client],[data-send-portfolio],[data-preset],[data-reminder-done],[data-zoom],[data-bf-filter],[data-bf-paid]");
   if (!t) {
     if (S.menuOpen && !e.target.closest(".menu")) { S.menuOpen = false; renderChatParts({ keepComposer: true }); }
     return;
@@ -1340,6 +1552,8 @@ document.addEventListener("click", (e) => {
   else if (t.dataset.sendPortfolio) sendPortfolio(t.dataset.sendPortfolio);
   else if (t.dataset.preset) $("#rem-at").value = t.dataset.preset;
   else if (t.dataset.reminderDone) reminderDone(t.dataset.reminderDone);
+  else if (t.dataset.bfFilter) { S.bfFilter = t.dataset.bfFilter; renderBf(); }
+  else if (t.dataset.bfPaid) bfMarkPaid(t.dataset.bfPaid);
   else if (t.dataset.zoom) $("#overlay").innerHTML = `<div class="lightbox" data-action="close-lightbox"><img src="${esc(t.dataset.zoom)}" alt=""></div>`;
   else ({
     back: closeChat, send, attach: () => $("#file").click(), menu: () => { S.menuOpen = !S.menuOpen; renderChatParts({ keepComposer: true }); },
@@ -1349,6 +1563,7 @@ document.addEventListener("click", (e) => {
     "enable-push": enablePush, "test-push": testPush, logout: () => { closeSheet(); logout(); },
     "export-clients": exportClients, "export-leads": exportLeads, unmute,
     "preview-build": buildPreview, "preview-send": sendPreviewToClient,
+    "record-pay": () => recordPayment(S.open, $("#pay-amount")?.value, suggestedPayment(contact(S.open)).bf),
     ...CALL_ACTIONS,
   }[t.dataset.action] || (() => {}))(t);
 });
